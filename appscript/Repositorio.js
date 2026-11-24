@@ -727,14 +727,63 @@ function repoInicio() {
   };
 }
 
+// ---- Número de RQ de cada proceso (para buscar en el Historial) ----
+function rqSh_(ss) {
+  let sh = ss.getSheetByName('RQ');
+  if (!sh) {
+    sh = ss.insertSheet('RQ');
+    sh.getRange(1, 1, 1, 2).setValues([['proceso', 'rq']]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function rqGuardar_(ss, id, rq) {
+  const sh = rqSh_(ss), f = fila_(sh, id) || sh.getLastRow() + 1;
+  asegurarTam_(sh, f, 2);
+  sh.getRange(f, 1, 1, 2).setValues([[id, txt_(rq)]]);
+}
+
+// RQ de un proceso a partir de su JSON guardado (si no se puede leer, '')
+function rqDe_(datos) {
+  try { return String(JSON.parse(datos).rq || ''); } catch (e) { return ''; }
+}
+
+// { id: rq } de todos los procesos; los que aún no están en la hoja "RQ" se leen de "Procesos" y se agregan (una sola vez)
+function rqTodas_(ss, sh, ids) {
+  const r = rqSh_(ss), n = r.getLastRow() - 1, o = {};
+  if (n > 0) r.getRange(2, 1, n, 2).getValues().forEach(x => { if (x[0]) o[x[0]] = String(x[1]); });
+  const falta = [];
+  ids.forEach((id, i) => { if (id && !(id in o)) falta.push(i); });
+  if (!falta.length) return o;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return o;
+  try {
+    const ancho = Math.max(sh.getLastColumn() - REPO_NC, 1), nuevos = [];
+    falta.slice(0, 80).forEach(i => {
+      const id = ids[i];
+      o[id] = rqDe_(unir_(sh.getRange(i + 2, REPO_NC + 1, 1, ancho).getValues()[0]));
+      nuevos.push([id, txt_(o[id])]);
+    });
+    const f = r.getLastRow() + 1;
+    asegurarTam_(r, f + nuevos.length - 1, 2);
+    r.getRange(f, 1, nuevos.length, 2).setValues(nuevos);
+  } finally {
+    lock.releaseLock();
+  }
+  return o;
+}
+
 function repoListar(verArchivados) {
   const ss = repo_(), e = yo_(), pf = perfil_(ss, e), sh = ss.getSheetByName('Procesos');
   const n = sh.getLastRow() - 1;
   if (n < 1) return [];
-  const inv = cmoTodas_(ss), apr = aprTodas_(ss);
-  return sh.getRange(2, 1, n, REPO_NC).getValues().map(meta_)
+  const inv = cmoTodas_(ss), apr = aprTodas_(ss), filas = sh.getRange(2, 1, n, REPO_NC).getValues();
+  const rq = rqTodas_(ss, sh, filas.map(r => r[0]));
+  return filas.map(meta_)
     .filter(m => {
       if (!m.id || !(verArchivados || !m.archivado)) return false;
+      m.rq = rq[m.id] || '';
       m.cmo = inv[m.id] || null;
       m.rol = acceso_(ss, e, m, m.cmo, pf, apr[m.id] || null);
       m.apr = aprRes_(apr[m.id]);
@@ -796,6 +845,7 @@ function repoGuardar(id, datos, version, forzar, base) {
     const prov = (S.prov || []).map(p => p && p.n).filter((x, i, a) => x && a.indexOf(x) === i).join(', ');
     const row = [id, txt_(S.cc), txt_(S.desc), txt_(S.gestor), txt_(prov), creador, creado, now, e, ver + 1, archivado].concat(chunks);
     sh.getRange(f, 1, 1, row.length).setValues([row]);
+    rqGuardar_(ss, id, S.rq);
     const cache = CacheService.getScriptCache();
     cache.put('pv_' + id, String(ver + 1), 21600);
     if (!cache.get('v_' + id)) snap_(ss, id, e, ver + 1, S.cc, out);
