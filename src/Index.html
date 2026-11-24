@@ -958,6 +958,8 @@ function cmoPend(){const P=RP.list.filter(m=>m.rol=='cmo'&&m.cmo&&m.cmo.estado==
 // ---- Aprobación del informe de adjudicación (hoja 11): el gestor arma el flujo (en orden) y lo envía; aprueban uno tras otro.
 // Si alguien rechaza (con motivo), vuelve al gestor; al reenviarlo aprueban todos de nuevo. En aprobación o aprobado, el proceso queda bloqueado.
 // La trazabilidad (quién aprobó, quién rechazó y por qué) se ve solo en el app; el PDF muestra solo las aprobaciones.
+// Envío a aprobación oculto por ahora: APR_ON=true lo vuelve a mostrar
+const APR_ON=false;
 const APR_EST={'en aprobacion':['pe','⏳ En aprobación'],aprobado:['ok','✓ Aprobado'],devuelto:['ko','↩ Devuelto al gestor'],retirado:['','Retirado por el gestor']};
 const APR_ACC={envio:'📨 Envió a aprobación',aprobo:'✓ Aprobó',rechazo:'✗ Rechazó',retiro:'↩ Retiró de aprobación'};
 const APR_DOM=/^[^@\s]+@(ventus\.global|ventusconstrucciones\.com)$/;
@@ -974,14 +976,14 @@ if(RP.ro&&!ro&&RP.last&&JSON.stringify(S)!==RP.last){S=JSON.parse(RP.last);mig()
 function aprSug(){const u=calc().ref,L=['Gerente de Proyecto (GP)'];if(u>10000)L.push('Jefe de Compras');if(u>50000)L.push('Gerente de Compras');if(u>200000)L.push('Gerente Adm. y Finanzas');if(u>=1e6)L.push('Gerente de Ingeniería');return L}
 const aprChipA=a=>{const s=APR_EST[a.estado]||['',a.estado];return`<span class="chip ${s[0]}">${s[1]}${a.estado=='en aprobacion'?` · ${a.flujo.filter(f=>f.estado=='aprobado').length}/${a.flujo.length}`:''}</span>`};
 const aprChip=s=>!s||s.estado=='retirado'?'<span class="hint">—</span>':s.estado=='en aprobacion'?`<span class="chip pe" title="Le toca a ${Q(s.act?s.act.n:'')}">⏳ ${s.ok}/${s.n}${s.act?' · '+E(s.act.n):''}</span>`:s.estado=='aprobado'?'<span class="chip ok">✓ Aprobado</span>':'<span class="chip ko">↩ Devuelto</span>';
-function aprCard(){if(!SRV)return`<div class="card"><h3>Aprobación del informe</h3><p class="hint">El envío a aprobación funciona en el app publicado, con el proceso guardado en línea.</p></div>`;
-const a=RP.apr,own=RP.rol=='dueno',ed=own&&!aprBlq(),cur=aprCur();if(ed&&!S.apf.length)S.apf=aprSug().map(c=>({cargo:c,e:''}));
+function aprCard(){if(!APR_ON&&(!SRV||!RP.apr||RP.apr.estado=='retirado'))return'';if(!SRV)return`<div class="card"><h3>Aprobación del informe</h3><p class="hint">El envío a aprobación funciona en el app publicado, con el proceso guardado en línea.</p></div>`;
+const a=RP.apr,own=RP.rol=='dueno',ed=own&&!aprBlq(),cur=aprCur();if(APR_ON&&ed&&!S.apf.length)S.apf=aprSug().map(c=>({cargo:c,e:''}));
 let h=`<div class="card aprc"><h3>Aprobación del informe ${a&&a.estado!='retirado'?aprChipA(a):''}</h3>`;
 if(a&&a.estado!='retirado'){h+=`<p class="hint" style="margin:0">Ronda ${a.ronda} · enviado por ${E(nomDe(a.enviadoPor))} el ${rpFdt(a.enviado)} · aprueban uno tras otro</p><ol class="apfl">${a.flujo.map(f=>`<li class="${f.estado}"><b>${E(f.n)}</b>${f.cargo?' · '+E(f.cargo):''} <span class="hint">${E(f.e)}</span> ${f.estado=='aprobado'?`<span class="chip ok">✓ Aprobó · ${rpFdt(f.fecha)}</span>`:f.estado=='rechazado'?`<span class="chip ko">✗ Rechazó · ${rpFdt(f.fecha)}</span>`:f===cur?'<span class="chip pe">⏳ Le toca aprobar</span>':'<span class="hint">· en espera</span>'}</li>`).join('')}</ol>`;
-if(a.estado=='devuelto'){const r=a.flujo.find(f=>f.estado=='rechazado')||{};h+=`<div class="aprko"><b>${aprQuien(r)} rechazó el informe.</b><br>Motivo: ${E(r.motivo||'')}${own?'<br><span class="hint">Corrija el proceso y vuelva a enviarlo: todos tendrán que aprobar de nuevo.</span>':''}</div>`}}
+if(a.estado=='devuelto'){const r=a.flujo.find(f=>f.estado=='rechazado')||{};h+=`<div class="aprko"><b>${aprQuien(r)} rechazó el informe.</b><br>Motivo: ${E(r.motivo||'')}${own&&APR_ON?'<br><span class="hint">Corrija el proceso y vuelva a enviarlo: todos tendrán que aprobar de nuevo.</span>':''}</div>`}}
 if(aprMio())h+=`<div class="aprbt"><button class="btn" onclick="aprVer()">📄 Ver informe de adjudicación</button> <button class="btn p" onclick="aprDecidir(1)">✓ Aprobar</button> <button class="btn rj" onclick="aprDecidir(0)">✗ Rechazar</button></div>`;
 if(own&&aprBlq())h+=`<p class="hint">${a.estado=='aprobado'?'Todos aprobaron. El proceso quedó bloqueado; descargue el PDF abajo: las aprobaciones salen en el recuadro APROBACIONES del resumen.':'Mientras está en aprobación, el proceso queda bloqueado para que nadie apruebe algo distinto a lo que vio.'}</p><button class="btn" onclick="aprRetirar()">${a.estado=='aprobado'?'Retirar aprobación para modificar':'Retirar de aprobación'}</button>`;
-if(ed)h+=aprEditor();
+if(ed&&APR_ON)h+=aprEditor();
 else if(!a&&!own)h+='<p class="hint">Este informe todavía no se ha enviado a aprobación.</p>';
 if(a&&a.historial.length)h+=`<details class="aprh"><summary>Trazabilidad del proceso (${a.historial.length}) · no sale en el PDF</summary>${aprTraza(a)}</details>`;
 return h+'</div>'}
