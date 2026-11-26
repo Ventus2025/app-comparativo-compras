@@ -24,7 +24,7 @@ const REPO_VCOLS = ['idVersion', 'proceso', 'fecha', 'usuario', 'version', 'cc']
 const REPO_VNC = REPO_VCOLS.length;
 const REPO_VMAX = 30; // versiones que se conservan por proceso
 const REPO_VMIN = 600; // segundos mínimos entre versiones automáticas de un proceso
-const REPO_APP_V = 83; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
+const REPO_APP_V = 84; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
 const REPO_CHUNK = 45000; // una celda admite 50.000 caracteres; el JSON se reparte en varias columnas
 
 // CMO de cada proyecto (obra y Bogotá): correo, nombre, proyecto y códigos de centro de costo del proyecto
@@ -752,21 +752,24 @@ function rqSh_(ss) {
   return sh;
 }
 
+// país válido del proceso (Colombia por defecto)
+function paisOk_(p) { return p === 'UY' || p === 'GT' ? p : 'CO'; }
+
 function rqGuardar_(ss, id, rq, pais) {
   const sh = rqSh_(ss), f = fila_(sh, id) || sh.getLastRow() + 1;
   asegurarTam_(sh, f, 3);
-  sh.getRange(f, 1, 1, 3).setValues([[id, txt_(rq), pais === 'UY' ? 'UY' : 'CO']]);
+  sh.getRange(f, 1, 1, 3).setValues([[id, txt_(rq), paisOk_(pais)]]);
 }
 
 // RQ y país de un proceso a partir de su JSON guardado
 function rqDe_(datos) {
-  try { const S = JSON.parse(datos); return { rq: String(S.rq || ''), pais: S.pais === 'UY' ? 'UY' : 'CO' }; } catch (e) { return { rq: '', pais: 'CO' }; }
+  try { const S = JSON.parse(datos); return { rq: String(S.rq || ''), pais: paisOk_(S.pais) }; } catch (e) { return { rq: '', pais: 'CO' }; }
 }
 
 // { id: { rq, pais } } de todos los procesos; los que aún no están en la hoja "RQ" se leen de "Procesos" y se agregan (una sola vez)
 function rqTodas_(ss, sh, ids) {
   const r = rqSh_(ss), n = r.getLastRow() - 1, o = {};
-  if (n > 0) r.getRange(2, 1, n, 3).getValues().forEach(x => { if (x[0]) o[x[0]] = { rq: String(x[1]), pais: x[2] === 'UY' ? 'UY' : 'CO' }; });
+  if (n > 0) r.getRange(2, 1, n, 3).getValues().forEach(x => { if (x[0]) o[x[0]] = { rq: String(x[1]), pais: paisOk_(x[2]) }; });
   const falta = [];
   ids.forEach((id, i) => { if (id && !(id in o)) falta.push(i); });
   if (!falta.length) return o;
