@@ -24,7 +24,7 @@ const REPO_VCOLS = ['idVersion', 'proceso', 'fecha', 'usuario', 'version', 'cc']
 const REPO_VNC = REPO_VCOLS.length;
 const REPO_VMAX = 30; // versiones que se conservan por proceso
 const REPO_VMIN = 600; // segundos mínimos entre versiones automáticas de un proceso
-const REPO_APP_V = 85; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
+const REPO_APP_V = 86; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
 const REPO_CHUNK = 45000; // una celda admite 50.000 caracteres; el JSON se reparte en varias columnas
 
 // CMO de cada proyecto (obra y Bogotá): correo, nombre, proyecto y códigos de centro de costo del proyecto
@@ -41,6 +41,7 @@ const REPO_CMOCOLS = ['proceso', 'cmo', 'nombre', 'enviadoPor', 'enviado', 'esta
 // Aprobación del informe: estado = 'en aprobacion' | 'aprobado' | 'devuelto' (alguien rechazó) | 'retirado' (el creador lo retiró)
 const REPO_APRCOLS = ['proceso', 'estado', 'ronda', 'enviadoPor', 'enviado', 'version', 'flujo', 'historial'];
 const REPO_APRMAX = 10; // aprobadores por flujo
+const REPO_EDCOLS = ['proceso', 'editores']; // editores = JSON [{e, n, por, f}]
 const REPO_DOM = /^[^@\s]+@(ventus\.global|ventusconstrucciones\.com)$/;
 
 /** Ejecutar una vez desde el editor para autorizar los permisos y crear la hoja del repositorio. */
@@ -272,9 +273,46 @@ function cmoProy_(e, cc) {
   return REPO_CMO.some(c => c[0] === e && c[3].indexOf(cod) >= 0);
 }
 
-/** Qué puede hacer el usuario con el proceso: 'dueno' (todo), 'cmo' (sus campos), 'aprobador' (ver y aprobar), 'lector' (ver) o '' (nada). */
-function acceso_(ss, e, m, inv, pf, apr) {
+// ---- Permiso de edición: el creador da permiso a otros correos para editar todo el proceso (no lo envían a aprobación ni a CMO)
+function edSh_(ss) {
+  let sh = ss.getSheetByName('Editores');
+  if (!sh) {
+    sh = ss.insertSheet('Editores');
+    sh.getRange(1, 1, 1, REPO_EDCOLS.length).setValues([REPO_EDCOLS]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+const edLeer_ = s => { try { const L = JSON.parse(String(s || '[]')); return Array.isArray(L) ? L : []; } catch (x) { return []; } };
+
+// Editores de todos los procesos: { idProceso: [{e, n, por, f}] }
+function edTodas_(ss) {
+  const sh = edSh_(ss), n = sh.getLastRow() - 1, o = {};
+  if (n > 0) sh.getRange(2, 1, n, REPO_EDCOLS.length).getValues().forEach(x => { if (x[0]) o[x[0]] = edLeer_(x[1]); });
+  return o;
+}
+
+// Editores de un proceso (en caché porque el pulso los consulta seguido)
+function edDe_(ss, id) {
+  const c = CacheService.getScriptCache(), k = 'pe_' + id, x = c.get(k);
+  if (x) return JSON.parse(x) || [];
+  const sh = edSh_(ss), f = fila_(sh, id), L = f ? edLeer_(sh.getRange(f, 2).getValue()) : [];
+  c.put(k, JSON.stringify(L), 21600);
+  return L;
+}
+
+function edGuardar_(ss, id, L) {
+  const sh = edSh_(ss), f = fila_(sh, id) || sh.getLastRow() + 1;
+  sh.getRange(f, 1, 1, REPO_EDCOLS.length).setValues([[id, JSON.stringify(L)]]);
+  CacheService.getScriptCache().put('pe_' + id, JSON.stringify(L), 21600);
+}
+
+/** Qué puede hacer el usuario con el proceso: 'dueno' (todo), 'editor' (editar todo, con permiso del creador), 'cmo' (sus campos), 'aprobador' (ver y aprobar), 'lector' (ver) o '' (nada). */
+function acceso_(ss, e, m, inv, pf, apr, ed) {
   if (m.creador === e) return 'dueno';
+  if (ed === undefined) ed = edDe_(ss, m.id);
+  if (ed && ed.some(x => x.e === e)) return 'editor';
   if (inv === undefined) inv = cmoDe_(ss, m.id);
   if (inv && inv.cmo === e) return 'cmo';
   if (apr === undefined) apr = aprDe_(ss, m.id);
@@ -376,6 +414,45 @@ function repoEnviarCmo(id, para) {
 <p>Puedes trabajar al mismo tiempo que el gestor. Cuando termines, haz clic en <b>“Proceso por CMO completo”</b>.</p>`, enlace_(id));
   } catch (err) { aviso = 'La solicitud quedó registrada, pero no se pudo enviar el correo: ' + (err && err.message || err); }
   return { inv: inv, aviso: aviso };
+}
+
+/** El creador da permiso de edición a un correo: le llega un correo con el enlace. */
+function repoDarEdicion(id, para) {
+  const ss = repo_(), e = yo_(), x = procesoCmo_(ss, id), m = x.m, S = x.S;
+  if (m.creador !== e) throw new Error('Solo quien creó el proceso puede dar permiso de edición.');
+  para = String(para || '').trim().toLowerCase();
+  if (!REPO_DOM.test(para)) throw new Error('Escriba un correo @ventus.global o @ventusconstrucciones.com válido.');
+  if (para === e) throw new Error('Usted ya puede editar este proceso.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  let L;
+  try {
+    L = edDe_(ss, id).filter(v => v.e !== para);
+    L.push({ e: para, n: nombreDe_(ss, para), por: e, f: new Date().toISOString() });
+    edGuardar_(ss, id, L);
+  } finally { lock.releaseLock(); }
+  const proc = [S.cc, S.desc].filter(Boolean).join(' – ') || 'sin nombre';
+  let aviso = '';
+  try {
+    correo_(ss, m.creador, para, `Te dieron permiso para editar el proceso ${S.cc || ''}`.trim(), 'Te dieron permiso de edición',
+      `<p>Hola ${esc_(nombreDe_(ss, para))},</p><p><b>${esc_(nombreDe_(ss, e))}</b> te dio permiso para editar el proceso:</p>
+<p style="background:#f2f7f4;border-left:4px solid #009a44;padding:10px 14px;margin:12px 0"><b>${esc_(proc)}</b>${S.gestor ? `<br><span style="color:#66716c">Gestor de compra: ${esc_(S.gestor)}</span>` : ''}</p>
+<p>Puedes cambiar cualquier dato al mismo tiempo que el gestor. Lo que cambies se verá resaltado en morado en el app (no en el informe de adjudicación ni en el cuadro comparativo). El envío a aprobación lo hace el gestor.</p>`, enlace_(id));
+  } catch (err) { aviso = 'El permiso quedó registrado, pero no se pudo enviar el correo: ' + (err && err.message || err); }
+  return { edi: L, aviso: aviso };
+}
+
+/** El creador quita el permiso de edición a un correo. */
+function repoQuitarEdicion(id, para) {
+  const ss = repo_(), e = yo_(), x = procesoCmo_(ss, id);
+  if (x.m.creador !== e) throw new Error('Solo quien creó el proceso puede quitar el permiso de edición.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const L = edDe_(ss, id).filter(v => v.e !== String(para || '').trim().toLowerCase());
+    edGuardar_(ss, id, L);
+    return { edi: L };
+  } finally { lock.releaseLock(); }
 }
 
 /** El CMO invitado marca su parte como completa; se le avisa al creador por correo. */
@@ -602,8 +679,8 @@ function repoPulso(id) {
     ver = String(f ? meta_(sh.getRange(f, 1, 1, REPO_NC).getValues()[0]).version : 0);
     c.put('pv_' + id, ver, 21600);
   }
-  const ic = c.get('pc_' + id), ia = c.get('pa_' + id);
-  return { version: Number(ver), otros: Object.keys(pp).filter(x => x !== e), cmo: ic ? JSON.parse(ic) : cmoDe_(ss || (ss = repo_()), id), apr: ia ? JSON.parse(ia) : aprDe_(ss || repo_(), id) };
+  const ic = c.get('pc_' + id), ia = c.get('pa_' + id), ie = c.get('pe_' + id);
+  return { version: Number(ver), otros: Object.keys(pp).filter(x => x !== e), cmo: ic ? JSON.parse(ic) : cmoDe_(ss || (ss = repo_()), id), apr: ia ? JSON.parse(ia) : aprDe_(ss || (ss = repo_()), id), edi: ie ? JSON.parse(ie) : edDe_(ss || (ss = repo_()), id) };
 }
 
 /** Aprobación del Gerente de Compras (único ofertante): se guarda en Drive junto a los informes del CC. */
@@ -795,7 +872,7 @@ function repoListar(verArchivados) {
   const ss = repo_(), e = yo_(), pf = perfil_(ss, e), sh = ss.getSheetByName('Procesos');
   const n = sh.getLastRow() - 1;
   if (n < 1) return [];
-  const inv = cmoTodas_(ss), apr = aprTodas_(ss), filas = sh.getRange(2, 1, n, REPO_NC).getValues();
+  const inv = cmoTodas_(ss), apr = aprTodas_(ss), eds = edTodas_(ss), filas = sh.getRange(2, 1, n, REPO_NC).getValues();
   const rq = rqTodas_(ss, sh, filas.map(r => r[0]));
   return filas.map(meta_)
     .filter(m => {
@@ -804,7 +881,7 @@ function repoListar(verArchivados) {
       m.rq = x.rq || '';
       m.pais = x.pais || 'CO';
       m.cmo = inv[m.id] || null;
-      m.rol = acceso_(ss, e, m, m.cmo, pf, apr[m.id] || null);
+      m.rol = acceso_(ss, e, m, m.cmo, pf, apr[m.id] || null, eds[m.id] || []);
       m.apr = aprRes_(apr[m.id]);
       return !!m.rol;
     })
@@ -817,7 +894,8 @@ function repoAbrir(id) {
   const r = sh.getRange(f, 1, 1, sh.getLastColumn()).getValues()[0], m = meta_(r);
   m.cmo = cmoDe_(ss, id);
   m.apr = aprDe_(ss, id);
-  m.rol = acceso_(ss, e, m, m.cmo, undefined, m.apr);
+  m.edi = edDe_(ss, id);
+  m.rol = acceso_(ss, e, m, m.cmo, undefined, m.apr, m.edi);
   if (!m.rol) throw new Error('No tiene permiso para ver este proceso.');
   m.datos = unir_(r.slice(REPO_NC));
   m.bloqueo = aprBloq_(m.apr);
@@ -840,7 +918,7 @@ function repoGuardar(id, datos, version, forzar, base) {
     let f = fila_(sh, id), creado = now, archivado = false, ver = 0, creador = e;
     if (f) {
       const r = sh.getRange(f, 1, 1, sh.getLastColumn()).getValues()[0], m = meta_(r), rol = acceso_(ss, e, m);
-      if (rol !== 'dueno' && rol !== 'cmo') throw new Error('Solo quien creó el proceso (o el CMO al que se le envió) puede modificarlo. Use "Duplicar" para trabajar una copia propia.');
+      if (rol !== 'dueno' && rol !== 'editor' && rol !== 'cmo') throw new Error('Solo quien creó el proceso, quien tiene permiso de edición o el CMO al que se le envió puede modificarlo. Use "Duplicar" para trabajar una copia propia.');
       aprNoBloq_(ss, id);
       const cur = unir_(r.slice(REPO_NC));
       if (rol === 'cmo') S = mezcla_(JSON.parse(base || cur), S, JSON.parse(cur), [], cmoCampo_);
