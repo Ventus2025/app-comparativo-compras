@@ -24,6 +24,7 @@ const REPO_VCOLS = ['idVersion', 'proceso', 'fecha', 'usuario', 'version', 'cc']
 const REPO_VNC = REPO_VCOLS.length;
 const REPO_VMAX = 30; // versiones que se conservan por proceso
 const REPO_VMIN = 600; // segundos mínimos entre versiones automáticas de un proceso
+const REPO_APP_V = 83; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
 const REPO_CHUNK = 45000; // una celda admite 50.000 caracteres; el JSON se reparte en varias columnas
 
 // CMO de cada proyecto (obra y Bogotá): correo, nombre, proyecto y códigos de centro de costo del proyecto
@@ -723,8 +724,18 @@ function repoInicio() {
     email: e, admin: pf.admin, equipos: pf.equipos, grupos: pf.grupos, nombres: nombres,
     cmo: REPO_CMO.map(c => ({ e: c[0], n: c[1], p: c[2], cs: c[3] })),
     pend: Object.keys(inv).filter(k => inv[k].cmo === e && inv[k].estado === 'pendiente').length,
-    aprPend: Object.keys(apr).filter(k => { const a = aprActual_(apr[k]); return a && a.e === e; }).length
+    aprPend: Object.keys(apr).filter(k => { const a = aprActual_(apr[k]); return a && a.e === e; }).length,
+    appV: REPO_APP_V, url: urlApp_()
   };
+}
+
+function urlApp_() {
+  try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; }
+}
+
+/** Versión publicada del app: el navegador la compara con la suya y, si cambió, pide recargar. */
+function repoAppV() {
+  return { v: REPO_APP_V, url: urlApp_() };
 }
 
 // ---- Número de RQ de cada proceso (para buscar en el Historial) ----
@@ -732,27 +743,30 @@ function rqSh_(ss) {
   let sh = ss.getSheetByName('RQ');
   if (!sh) {
     sh = ss.insertSheet('RQ');
-    sh.getRange(1, 1, 1, 2).setValues([['proceso', 'rq']]).setFontWeight('bold');
+    sh.getRange(1, 1, 1, 3).setValues([['proceso', 'rq', 'pais']]).setFontWeight('bold');
     sh.setFrozenRows(1);
+  } else if (sh.getMaxColumns() < 3 || sh.getRange(1, 3).getValue() !== 'pais') {
+    asegurarTam_(sh, 1, 3);
+    sh.getRange(1, 3).setValue('pais').setFontWeight('bold');
   }
   return sh;
 }
 
-function rqGuardar_(ss, id, rq) {
+function rqGuardar_(ss, id, rq, pais) {
   const sh = rqSh_(ss), f = fila_(sh, id) || sh.getLastRow() + 1;
-  asegurarTam_(sh, f, 2);
-  sh.getRange(f, 1, 1, 2).setValues([[id, txt_(rq)]]);
+  asegurarTam_(sh, f, 3);
+  sh.getRange(f, 1, 1, 3).setValues([[id, txt_(rq), pais === 'UY' ? 'UY' : 'CO']]);
 }
 
-// RQ de un proceso a partir de su JSON guardado (si no se puede leer, '')
+// RQ y país de un proceso a partir de su JSON guardado
 function rqDe_(datos) {
-  try { return String(JSON.parse(datos).rq || ''); } catch (e) { return ''; }
+  try { const S = JSON.parse(datos); return { rq: String(S.rq || ''), pais: S.pais === 'UY' ? 'UY' : 'CO' }; } catch (e) { return { rq: '', pais: 'CO' }; }
 }
 
-// { id: rq } de todos los procesos; los que aún no están en la hoja "RQ" se leen de "Procesos" y se agregan (una sola vez)
+// { id: { rq, pais } } de todos los procesos; los que aún no están en la hoja "RQ" se leen de "Procesos" y se agregan (una sola vez)
 function rqTodas_(ss, sh, ids) {
   const r = rqSh_(ss), n = r.getLastRow() - 1, o = {};
-  if (n > 0) r.getRange(2, 1, n, 2).getValues().forEach(x => { if (x[0]) o[x[0]] = String(x[1]); });
+  if (n > 0) r.getRange(2, 1, n, 3).getValues().forEach(x => { if (x[0]) o[x[0]] = { rq: String(x[1]), pais: x[2] === 'UY' ? 'UY' : 'CO' }; });
   const falta = [];
   ids.forEach((id, i) => { if (id && !(id in o)) falta.push(i); });
   if (!falta.length) return o;
@@ -763,11 +777,11 @@ function rqTodas_(ss, sh, ids) {
     falta.slice(0, 80).forEach(i => {
       const id = ids[i];
       o[id] = rqDe_(unir_(sh.getRange(i + 2, REPO_NC + 1, 1, ancho).getValues()[0]));
-      nuevos.push([id, txt_(o[id])]);
+      nuevos.push([id, txt_(o[id].rq), o[id].pais]);
     });
     const f = r.getLastRow() + 1;
-    asegurarTam_(r, f + nuevos.length - 1, 2);
-    r.getRange(f, 1, nuevos.length, 2).setValues(nuevos);
+    asegurarTam_(r, f + nuevos.length - 1, 3);
+    r.getRange(f, 1, nuevos.length, 3).setValues(nuevos);
   } finally {
     lock.releaseLock();
   }
@@ -783,7 +797,9 @@ function repoListar(verArchivados) {
   return filas.map(meta_)
     .filter(m => {
       if (!m.id || !(verArchivados || !m.archivado)) return false;
-      m.rq = rq[m.id] || '';
+      const x = rq[m.id] || {};
+      m.rq = x.rq || '';
+      m.pais = x.pais || 'CO';
       m.cmo = inv[m.id] || null;
       m.rol = acceso_(ss, e, m, m.cmo, pf, apr[m.id] || null);
       m.apr = aprRes_(apr[m.id]);
@@ -845,7 +861,7 @@ function repoGuardar(id, datos, version, forzar, base) {
     const prov = (S.prov || []).map(p => p && p.n).filter((x, i, a) => x && a.indexOf(x) === i).join(', ');
     const row = [id, txt_(S.cc), txt_(S.desc), txt_(S.gestor), txt_(prov), creador, creado, now, e, ver + 1, archivado].concat(chunks);
     sh.getRange(f, 1, 1, row.length).setValues([row]);
-    rqGuardar_(ss, id, S.rq);
+    rqGuardar_(ss, id, S.rq, S.pais);
     const cache = CacheService.getScriptCache();
     cache.put('pv_' + id, String(ver + 1), 21600);
     if (!cache.get('v_' + id)) snap_(ss, id, e, ver + 1, S.cc, out);
