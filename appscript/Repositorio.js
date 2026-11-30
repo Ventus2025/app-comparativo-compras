@@ -364,7 +364,8 @@ function remite_(ss, creador) {
   return REPO_REMITE[b ? 'bogota' : 'obra'];
 }
 
-function correo_(ss, creador, para, asunto, titulo, cuerpo, url, boton) {
+// sinCopia: no copiar al remitente (correo de permiso de edición)
+function correo_(ss, creador, para, asunto, titulo, cuerpo, url, boton, sinCopia) {
   const r = remite_(ss, creador);
   const btn = url ? `<p style="margin:18px 0 18px"><a href="${url}" style="background:#009a44;color:#fff;text-decoration:none;padding:11px 20px;border-radius:8px;font-weight:bold;display:inline-block">${boton || 'Abrir el proceso'}</a></p>` : '';
   const arriba = cuerpo.indexOf('{{BOTON}}') >= 0;
@@ -375,7 +376,7 @@ function correo_(ss, creador, para, asunto, titulo, cuerpo, url, boton) {
 <div style="padding:20px 22px;color:#1d2421;font-size:14px;line-height:1.55">${cuerpo}
 ${arriba ? '' : btn}
 <p style="color:#66716c;font-size:12px;margin-top:20px">Enviado el ${cuando} desde el Comparativo Comercial de Ventus a nombre de ${r[1]}. Si tiene dudas, responda este correo.</p></div></div>`;
-  MailApp.sendEmail({ to: para, cc: r[0] === para ? '' : r[0], replyTo: r[0], name: r[1] + ' – Compras Ventus', subject: asunto, htmlBody: html });
+  MailApp.sendEmail({ to: para, cc: sinCopia || r[0] === para ? '' : r[0], replyTo: r[0], name: r[1] + ' – Compras Ventus', subject: asunto, htmlBody: html });
 }
 
 function enlace_(id) {
@@ -437,7 +438,7 @@ function repoDarEdicion(id, para) {
     correo_(ss, m.creador, para, `Te dieron permiso para editar el proceso ${S.cc || ''}`.trim(), 'Te dieron permiso de edición',
       `<p>Hola ${esc_(nombreDe_(ss, para))},</p><p><b>${esc_(nombreDe_(ss, e))}</b> te dio permiso para editar el proceso:</p>
 <p style="background:#f2f7f4;border-left:4px solid #009a44;padding:10px 14px;margin:12px 0"><b>${esc_(proc)}</b>${S.gestor ? `<br><span style="color:#66716c">Gestor de compra: ${esc_(S.gestor)}</span>` : ''}</p>
-<p>Puedes cambiar cualquier dato al mismo tiempo que el gestor. Lo que cambies se verá resaltado en morado en el app (no en el informe de adjudicación ni en el cuadro comparativo). El envío a aprobación lo hace el gestor.</p>`, enlace_(id));
+<p>Puedes cambiar cualquier dato al mismo tiempo que el gestor. Lo que cambies se verá resaltado en morado en el app (no en el informe de adjudicación ni en el cuadro comparativo). El envío a aprobación lo hace el gestor.</p>`, enlace_(id), '', true);
   } catch (err) { aviso = 'El permiso quedó registrado, pero no se pudo enviar el correo: ' + (err && err.message || err); }
   return { edi: L, aviso: aviso };
 }
