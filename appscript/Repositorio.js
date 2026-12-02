@@ -24,7 +24,7 @@ const REPO_VCOLS = ['idVersion', 'proceso', 'fecha', 'usuario', 'version', 'cc']
 const REPO_VNC = REPO_VCOLS.length;
 const REPO_VMAX = 30; // versiones que se conservan por proceso
 const REPO_VMIN = 600; // segundos mínimos entre versiones automáticas de un proceso
-const REPO_APP_V = 89; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
+const REPO_APP_V = 90; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
 const REPO_CHUNK = 45000; // una celda admite 50.000 caracteres; el JSON se reparte en varias columnas
 
 // CMO de cada proyecto (obra y Bogotá): correo, nombre, proyecto y códigos de centro de costo del proyecto
