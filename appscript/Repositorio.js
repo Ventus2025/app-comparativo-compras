@@ -24,7 +24,7 @@ const REPO_VCOLS = ['idVersion', 'proceso', 'fecha', 'usuario', 'version', 'cc']
 const REPO_VNC = REPO_VCOLS.length;
 const REPO_VMAX = 30; // versiones que se conservan por proceso
 const REPO_VMIN = 600; // segundos mínimos entre versiones automáticas de un proceso
-const REPO_APP_V = 92; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
+const REPO_APP_V = 93; // igual a APP_V de Index.html: si no coinciden, el app pide recargar la página
 const REPO_CHUNK = 45000; // una celda admite 50.000 caracteres; el JSON se reparte en varias columnas
 
 // CMO de cada proyecto (obra y Bogotá): correo, nombre, proyecto y códigos de centro de costo del proyecto
@@ -944,6 +944,7 @@ function repoGuardar(id, datos, version, forzar, base) {
     const row = [id, txt_(S.cc), txt_(S.desc), txt_(S.gestor), txt_(prov), creador, creado, now, e, ver + 1, archivado].concat(chunks);
     sh.getRange(f, 1, 1, row.length).setValues([row]);
     rqGuardar_(ss, id, S.rq, S.pais);
+    try { pmGuardar_(ss, id, S); } catch (e) {}
     const cache = CacheService.getScriptCache();
     cache.put('pv_' + id, String(ver + 1), 21600);
     if (!cache.get('v_' + id)) snap_(ss, id, e, ver + 1, S.cc, out);
@@ -1002,4 +1003,83 @@ function repoInstantanea(id) {
     lock.releaseLock();
   }
   return true;
+}
+
+// ---- Memoria de proveedores (v93): las condiciones comerciales más recientes de cada proveedor, por país.
+// Hoja "Proveedores memoria" del repositorio; se llena sola la primera vez con los procesos guardados y luego al guardar cada proceso.
+const PM_SH = 'Proveedores memoria';
+const PM_F = ['mv', 'mc', 'pl', 'plu', 'lu', 'va', 'vau', 'hi', 'pa', 'aj', 'co', 'ga', 'gt', 'gtu'];
+function pmClave_(pais, n) {
+  return String(pais || 'CO') + '|' + String(n || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '').replace(/(SAS|SA|LTDA|SRL|SAC|SPA|SL|INC|LLC|EU|SCS|CIA)$/, '');
+}
+function pmFecha_(v) {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  return String(v == null ? '' : v).replace(/^'/, '');
+}
+function pmDe_(S) {
+  const o = {};
+  (S.prov || []).forEach(p => {
+    if (!p || !String(p.n || '').trim()) return;
+    const d = {};
+    let ok = false;
+    PM_F.forEach(f => {
+      const v = p[f];
+      if (v !== '' && v != null) {
+        d[f] = String(v);
+        if (['mv', 'mc', 'plu', 'vau', 'gtu'].indexOf(f) < 0) ok = true; // solo monedas y unidades no cuentan
+      }
+    });
+    if (ok) o[pmClave_(S.pais, p.n)] = { n: String(p.n).trim(), d: d, f: String(p.f || '') };
+  });
+  return o;
+}
+function pmSh_(ss, crear) {
+  let sh = ss.getSheetByName(PM_SH);
+  if (sh || !crear) return sh;
+  sh = ss.insertSheet(PM_SH);
+  sh.getRange(1, 1, 1, 5).setValues([['clave', 'proveedor', 'condiciones', 'fecha_cotizacion', 'proceso']]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  const p = ss.getSheetByName('Procesos'), n = p.getLastRow() - 1, M = {};
+  if (n > 0) p.getRange(2, 1, n, p.getLastColumn()).getValues().forEach(r => {
+    let S;
+    try { S = JSON.parse(unir_(r.slice(REPO_NC))); } catch (e) { return; }
+    const o = pmDe_(S);
+    Object.keys(o).forEach(k => { if (!M[k] || o[k].f >= M[k].f) M[k] = Object.assign(o[k], { id: r[0] }); });
+  });
+  const out = Object.keys(M).map(k => [k, txt_(M[k].n), JSON.stringify(M[k].d), "'" + M[k].f, M[k].id]);
+  if (out.length) sh.getRange(2, 1, out.length, 5).setValues(out);
+  return sh;
+}
+function pmGuardar_(ss, id, S) {
+  const o = pmDe_(S), js = JSON.stringify(o), cache = CacheService.getScriptCache();
+  if (cache.get('pm_' + id) === js) return;
+  const sh = pmSh_(ss, false);
+  if (sh) {
+    const n = sh.getLastRow() - 1, V = n > 0 ? sh.getRange(2, 1, n, 4).getValues() : [], pos = {};
+    V.forEach((r, i) => { pos[r[0]] = i; });
+    Object.keys(o).forEach(k => {
+      const x = o[k], row = [k, txt_(x.n), JSON.stringify(x.d), "'" + x.f, id];
+      if (k in pos) {
+        if (x.f >= pmFecha_(V[pos[k]][3])) sh.getRange(pos[k] + 2, 1, 1, 5).setValues([row]);
+      } else {
+        sh.getRange(sh.getLastRow() + 1, 1, 1, 5).setValues([row]);
+      }
+    });
+  }
+  if (js.length < 90000) cache.put('pm_' + id, js, 21600);
+}
+function repoProvMemoria() {
+  const ss = repo_();
+  yo_();
+  let sh = pmSh_(ss, false);
+  if (!sh) {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(30000);
+    try { sh = pmSh_(ss, true); } finally { lock.releaseLock(); }
+  }
+  const n = sh.getLastRow() - 1, o = {};
+  if (n > 0) sh.getRange(2, 1, n, 4).getValues().forEach(r => {
+    try { o[r[0]] = { n: String(r[1]).replace(/^'/, ''), d: JSON.parse(r[2]), f: pmFecha_(r[3]) }; } catch (e) {}
+  });
+  return o;
 }
